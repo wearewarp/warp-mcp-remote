@@ -69,3 +69,47 @@ export async function savePaymentMethod(
     return { ok: false, error: "Could not reach the Warp card service." };
   }
 }
+
+// ── NMI (Warp billing's card gateway since 2026-12-15) ─────────────
+// gw refuses Stripe cards on NMI accounts, so a Stripe card saved here could
+// never be charged. The card page now draws NMI's Collect.js fields with gw's
+// public tokenization key, and the single-use token is saved on the account by
+// warp-site (POST /api/v1/agents/save-nmi-card), which calls gw with the
+// customer's session. No charge; this service never sees the card number.
+
+/** gw's public NMI tokenization key, served by warp-site. Null when unavailable. */
+export async function nmiTokenizationKey(): Promise<string | null> {
+  try {
+    const res = await fetch(`${WARP_SITE}/api/v1/agents/save-nmi-card`, { headers: { "user-agent": connectorUA() }, signal: AbortSignal.timeout(10000) });
+    const data = (await res.json().catch(() => ({}))) as { tokenization_key?: string };
+    return res.ok && data.tokenization_key ? data.tokenization_key : null;
+  } catch {
+    return null;
+  }
+}
+
+export type SaveNmi = { ok: true } | { ok: false; error: string; code?: string };
+
+/** Save the card behind a single-use NMI payment token on the agent's Warp account. Never retried. */
+export async function saveNmiCard(
+  agentId: string,
+  sessionToken: string,
+  paymentToken: string,
+  cardHolder: string,
+  ip?: string,
+  assistant?: string,
+): Promise<SaveNmi> {
+  try {
+    const res = await fetch(`${WARP_SITE}/api/v1/agents/save-nmi-card`, {
+      method: "POST",
+      headers: headers(ip, assistant),
+      body: JSON.stringify({ agent_id: agentId, session_token: sessionToken, payment_token: paymentToken, card_holder: cardHolder }),
+      signal: AbortSignal.timeout(80000),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+    if (!res.ok) return { ok: false, error: data.error || "The card was not saved. Nothing was charged.", code: data.code };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "We could not confirm the card was saved. Nothing was charged. Try again, or add it later at wearewarp.com/agents/account." };
+  }
+}

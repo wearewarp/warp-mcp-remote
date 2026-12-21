@@ -1,7 +1,7 @@
 import { unseal, seal, now, CODE_TTL, randomId, type ClientToken, type AuthCode } from "@/lib/oauth";
 import { loginAndGetKey } from "@/lib/warpAuth";
 import { startSignup, verifySignup, type SignupFields } from "@/lib/warpSignup";
-import { cardIntent, savePaymentMethod } from "@/lib/warpCard";
+import { nmiTokenizationKey, saveNmiCard } from "@/lib/warpCard";
 import { notifyConnector, clientName, isAlertableFailure } from "@/lib/alerts";
 import { assistantSlug } from "@/lib/ua";
 
@@ -378,17 +378,23 @@ function issueCode(p: P, key: string): Response {
 type Pending = { t: "pending"; key: string; ai: string; st: string; exp: number };
 const CARD_TTL = 900; // 15 min to enter a card
 
-/** Screen 4 — add a card (embedded Stripe Elements), writing to the same
- *  card-on-file as wearewarp.com/agents/account. */
-function cardPage(p: P, pk: string, clientSecret: string, pending: string, updating = false): Response {
-  const body = `<div id="pay-err" class="err" style="display:none"></div>
-    <div id="payment-element" style="margin:2px 0 18px"></div>
+/** Screen 4 — add a card through NMI (Collect.js), saved on the same Warp
+ *  account as wearewarp.com/agents/account. Stripe cards can't be charged since
+ *  Warp billing moved cards to NMI on 2026-12-15. */
+function cardPage(p: P, nmiKey: string, pending: string, updating = false, error = ""): Response {
+  const box = "height:44px;border:1px solid rgba(127,127,127,.35);border-radius:10px;padding:0 10px;margin:0 0 10px;background:rgba(127,127,127,.06)";
+  const body = `<div id="pay-err" class="err" style="${error ? "" : "display:none"}">${esc(error)}</div>
     <form id="card-form" method="POST" action="/authorize">
       ${hiddenParams(p)}
       <input type="hidden" name="mode" value="card_done">
       <input type="hidden" name="pending" value="${esc(pending)}">
-      <input type="hidden" id="pm" name="payment_method_id" value="">
-      <button id="card-submit" type="submit">Save card &amp; connect</button>
+      <input type="hidden" id="ptok" name="payment_token" value="">
+      <label for="holder">Name on card</label>
+      <input id="holder" name="card_holder" autocomplete="cc-name" maxlength="100" required>
+      <label>Card number</label><div id="ccnumber" style="${box}"></div>
+      <div style="display:flex;gap:10px"><div style="flex:1"><label>Expiry</label><div id="ccexp" style="${box}"></div></div>
+      <div style="flex:1"><label>CVC</label><div id="cvv" style="${box}"></div></div></div>
+      <button id="card-submit" type="submit" disabled>Loading…</button>
     </form>
     <form method="POST" action="/authorize">
       ${hiddenParams(p)}
@@ -396,29 +402,36 @@ function cardPage(p: P, pk: string, clientSecret: string, pending: string, updat
       <input type="hidden" name="pending" value="${esc(pending)}">
       <button type="submit" class="ghost">Skip for now</button>
     </form>
-    <script src="https://js.stripe.com/v3/"></script>
+    <script src="https://secure.nmi.com/token/Collect.js" data-tokenization-key="${esc(nmiKey)}" data-variant="inline"></script>
     <script>
     (function () {
-      var pk = ${JSON.stringify(pk)}, cs = ${JSON.stringify(clientSecret)};
-      if (!window.Stripe) return;
-      var stripe = Stripe(pk);
-      var elements = stripe.elements({ clientSecret: cs, appearance: { theme: "night", variables: { colorPrimary: "#4ade80", colorBackground: "#0e1622", colorText: "#f0f2f5", borderRadius: "10px", fontFamily: "system-ui, sans-serif" } } });
-      elements.create("payment", { layout: "tabs" }).mount("#payment-element");
       var form = document.getElementById("card-form"), btn = document.getElementById("card-submit"), errEl = document.getElementById("pay-err");
-      form.addEventListener("submit", function (ev) {
-        ev.preventDefault();
-        btn.disabled = true; btn.textContent = "Saving…"; errEl.style.display = "none";
-        // Elements was created WITH the client_secret (line above), so confirmSetup
-        // must NOT be given it again — passing both throws a Stripe IntegrationError.
-        stripe.confirmSetup({ elements: elements, redirect: "if_required" }).then(function (res) {
-          if (res.error) { errEl.textContent = res.error.message || "Card could not be saved."; errEl.style.display = "block"; btn.disabled = false; btn.textContent = "Save card & connect"; return; }
-          document.getElementById("pm").value = (res.setupIntent && res.setupIntent.payment_method) || "";
+      function fail(m) { errEl.textContent = m; errEl.style.display = "block"; btn.disabled = false; btn.textContent = "Save card & connect"; }
+      if (!window.CollectJS) { fail("The card form didn't load. Skip for now and add your card later at wearewarp.com/agents/account."); return; }
+      CollectJS.configure({
+        variant: "inline", styleSniffer: false,
+        customCss: { "font-size": "15px", "background-color": "transparent", border: "0", height: "42px" },
+        invalidCss: { color: "#ef4444" },
+        fields: { ccnumber: { selector: "#ccnumber", placeholder: "Card number" }, ccexp: { selector: "#ccexp", placeholder: "MM / YY" }, cvv: { selector: "#cvv", placeholder: "CVC", display: "show" } },
+        fieldsAvailableCallback: function () { btn.disabled = false; btn.textContent = "Save card & connect"; },
+        timeoutDuration: 15000,
+        timeoutCallback: function () { fail("The card check timed out. Check the details and try again."); },
+        callback: function (r) {
+          if (!r || !r.token) { fail("The card could not be read. Check the details and try again."); return; }
+          document.getElementById("ptok").value = r.token;
           form.submit();
-        }).catch(function (e) { errEl.textContent = (e && e.message) ? e.message : "Card could not be saved. Try again."; errEl.style.display = "block"; btn.disabled = false; btn.textContent = "Save card & connect"; });
+        }
+      });
+      form.addEventListener("submit", function (ev) {
+        if (document.getElementById("ptok").value) return;
+        ev.preventDefault();
+        if (!document.getElementById("holder").value.trim()) { fail("Enter the name on the card."); return; }
+        btn.disabled = true; btn.textContent = "Saving…"; errEl.style.display = "none";
+        CollectJS.startPaymentRequest();
       });
     })();
     </script>`;
-  const foot = `<p class="fine">Your card is saved with Stripe on your Warp account, the same card on file at wearewarp.com. Booking through the assistant charges this card.</p>`;
+  const foot = `<p class="fine">Your card is checked with your bank and saved on your Warp account, the same card on file at wearewarp.com. Nothing is charged until the assistant books a shipment you approved.</p>`;
   const title = updating ? "Update your payment method" : "Add a payment method";
   const sub = updating
     ? "Add a new card to replace the one on file. Skip to keep your current card."
@@ -436,13 +449,12 @@ async function afterAuth(
   ip?: string,
   forceCard = false,
 ): Promise<Response> {
-  const pk = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
   const wantCard = !acct.hasCard || forceCard;
-  if (pk && acct.agentId && acct.sessionToken && wantCard) {
-    const ci = await cardIntent(acct.agentId, acct.sessionToken, ip, assistantSlug(clientName(p.redirect_uri)));
-    if (ci.ok) {
+  if (acct.agentId && acct.sessionToken && wantCard) {
+    const nmiKey = await nmiTokenizationKey();
+    if (nmiKey) {
       const pending = seal<Pending>({ t: "pending", key: acct.key, ai: acct.agentId, st: acct.sessionToken, exp: now() + CARD_TTL });
-      return cardPage(p, pk, ci.clientSecret, pending, !!acct.hasCard);
+      return cardPage(p, nmiKey, pending, !!acct.hasCard);
     }
   }
   return issueCode(p, acct.key);
@@ -498,10 +510,15 @@ export async function POST(req: Request) {
       return loginPage(p, "That took too long. Please sign in again.");
     }
     if (mode === "card_done") {
-      const pm = String(form.get("payment_method_id") ?? "").trim();
-      // Best-effort: the card is already confirmed with Stripe, and warp-site's
-      // setup_intent.succeeded webhook also persists it — so connect regardless.
-      if (pm) { try { await savePaymentMethod(pending.ai, pm, pending.st, ip, as); } catch { /* webhook backs this up */ } }
+      const ptok = String(form.get("payment_token") ?? "").trim();
+      if (ptok) {
+        const saved = await saveNmiCard(pending.ai, pending.st, ptok, String(form.get("card_holder") ?? "").trim().slice(0, 100), ip, as);
+        if (!saved.ok) {
+          // The token is spent: show fresh fields with the reason, the account stays signed in.
+          const nmiKey = await nmiTokenizationKey();
+          if (nmiKey) return cardPage(p, nmiKey, String(form.get("pending") ?? ""), false, saved.error);
+        }
+      }
     }
     return issueCode(p, pending.key);
   }

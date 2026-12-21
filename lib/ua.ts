@@ -6,7 +6,7 @@
 // `warp-agent-mcp/*` UA *before* the extraHeaders() spread, so passing this
 // through extraHeaders correctly overrides it — connector traffic identifies as
 // warp-mcp-remote, direct npm/stdio traffic as warp-agent-mcp.
-export const CONNECTOR_UA = "warp-mcp-remote/0.4.2";
+export const CONNECTOR_UA = "warp-mcp-remote/0.4.3";
 
 /**
  * Short, stable name for the assistant a user connected from, derived from the
