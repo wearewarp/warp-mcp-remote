@@ -12,13 +12,13 @@
 //
 // All the Stripe *secret*-key work stays server-side inside warp-site; this
 // service only ever handles the public client_secret + publishable key.
-import { CONNECTOR_UA } from "./ua";
+import { connectorUA } from "./ua";
 
 const WARP_SITE = process.env.WARP_SITE_URL ?? "https://www.wearewarp.com";
 
-function headers(ip?: string): Record<string, string> {
+function headers(ip?: string, assistant?: string): Record<string, string> {
   return {
-    "user-agent": CONNECTOR_UA,
+    "user-agent": connectorUA(assistant),
     "Content-Type": "application/json",
     ...(ip ? { "X-Forwarded-For": ip } : {}),
   };
@@ -27,11 +27,11 @@ function headers(ip?: string): Record<string, string> {
 export type CardIntent = { ok: true; clientSecret: string } | { ok: false; error: string };
 
 /** Step 1 — mint a SetupIntent client_secret for an existing agent's customer. */
-export async function cardIntent(agentId: string, sessionToken: string, ip?: string): Promise<CardIntent> {
+export async function cardIntent(agentId: string, sessionToken: string, ip?: string, assistant?: string): Promise<CardIntent> {
   try {
     const res = await fetch(`${WARP_SITE}/api/v1/agents/update-card-intent`, {
       method: "POST",
-      headers: headers(ip),
+      headers: headers(ip, assistant),
       body: JSON.stringify({ agent_id: agentId, session_token: sessionToken }),
       signal: AbortSignal.timeout(20000),
     });
@@ -53,11 +53,12 @@ export async function savePaymentMethod(
   paymentMethodId: string,
   sessionToken: string,
   ip?: string,
+  assistant?: string,
 ): Promise<SaveCard> {
   try {
     const res = await fetch(`${WARP_SITE}/api/v1/agents/save-payment-method`, {
       method: "POST",
-      headers: headers(ip),
+      headers: headers(ip, assistant),
       body: JSON.stringify({ agent_id: agentId, payment_method_id: paymentMethodId, session_token: sessionToken }),
       signal: AbortSignal.timeout(20000),
     });

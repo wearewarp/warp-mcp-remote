@@ -60,9 +60,11 @@ export const randomId = () => crypto.randomBytes(16).toString("base64url");
 
 // ── Token type shapes ──────────────────────────────────────────────
 export type ClientToken = { t: "client"; redirect_uris: string[]; iat: number };
-export type AuthCode = { t: "code"; key: string; cc: string; ru: string; ci: string; exp: number; jti: string };
-export type AccessToken = { t: "at"; key: string; exp: number; jti: string };
-export type RefreshToken = { t: "rt"; key: string; exp: number; jti: string };
+export type AuthCode = { t: "code"; key: string; cc: string; ru: string; ci: string; exp: number; jti: string; as?: string };
+// `as` = assistantSlug() of the client that signed in. Optional: tokens issued
+// before 0.4.2 have none and keep working, just without the attribution.
+export type AccessToken = { t: "at"; key: string; exp: number; jti: string; as?: string };
+export type RefreshToken = { t: "rt"; key: string; exp: number; jti: string; as?: string };
 
 // The access token is sent on every MCP request, so keep it short-lived; the
 // refresh token (only ever sent to /token) carries continuity. Compliant clients

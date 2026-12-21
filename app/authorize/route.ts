@@ -3,6 +3,7 @@ import { loginAndGetKey } from "@/lib/warpAuth";
 import { startSignup, verifySignup, type SignupFields } from "@/lib/warpSignup";
 import { cardIntent, savePaymentMethod } from "@/lib/warpCard";
 import { notifyConnector, clientName, isAlertableFailure } from "@/lib/alerts";
+import { assistantSlug } from "@/lib/ua";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -362,7 +363,8 @@ function fieldsFrom(form: FormData): SignupFields {
 }
 
 function issueCode(p: P, key: string): Response {
-  const code = seal<AuthCode>({ t: "code", key, cc: p.code_challenge, ru: p.redirect_uri, ci: p.client_id, exp: now() + CODE_TTL, jti: randomId() });
+  const as = assistantSlug(clientName(p.redirect_uri));
+  const code = seal<AuthCode>({ t: "code", key, cc: p.code_challenge, ru: p.redirect_uri, ci: p.client_id, exp: now() + CODE_TTL, jti: randomId(), ...(as ? { as } : {}) });
   const dest = new URL(p.redirect_uri);
   dest.searchParams.set("code", code);
   if (p.state) dest.searchParams.set("state", p.state);
@@ -437,7 +439,7 @@ async function afterAuth(
   const pk = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
   const wantCard = !acct.hasCard || forceCard;
   if (pk && acct.agentId && acct.sessionToken && wantCard) {
-    const ci = await cardIntent(acct.agentId, acct.sessionToken, ip);
+    const ci = await cardIntent(acct.agentId, acct.sessionToken, ip, assistantSlug(clientName(p.redirect_uri)));
     if (ci.ok) {
       const pending = seal<Pending>({ t: "pending", key: acct.key, ai: acct.agentId, st: acct.sessionToken, exp: now() + CARD_TTL });
       return cardPage(p, pk, ci.clientSecret, pending, !!acct.hasCard);
@@ -464,13 +466,14 @@ export async function POST(req: Request) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || undefined;
   const mode = String(form.get("mode") ?? "login");
   const client = clientName(p.redirect_uri);
+  const as = assistantSlug(client);
 
   if (mode === "signup") {
     const f = fieldsFrom(form);
     if (!f.email || !f.password || !f.firstName || !f.lastName || !f.phone) {
       return signupPage(p, "Fill in your name, email, phone, and a password.", f);
     }
-    const r = await startSignup(f, ip);
+    const r = await startSignup(f, ip, as);
     if (!r.ok) return signupPage(p, r.error, f);
     if (r.verification_required) return otpPage(p, f, r.challengeId);
     await notifyConnector({ kind: "new_account", email: f.email, agentId: r.agentId, client });
@@ -483,7 +486,7 @@ export async function POST(req: Request) {
     const otp = String(form.get("otp") ?? "").trim();
     if (!challengeId) return signupPage(p, "That took too long. Please create your account again.", f);
     if (!otp) return otpPage(p, f, challengeId, "Enter the code from your email.");
-    const r = await verifySignup(f, challengeId, otp, ip);
+    const r = await verifySignup(f, challengeId, otp, ip, as);
     if (!r.ok) return otpPage(p, f, challengeId, r.error);
     await notifyConnector({ kind: "new_account", email: f.email, agentId: r.agentId, client });
     return afterAuth(p, { key: r.key, agentId: r.agentId, sessionToken: r.sessionToken, hasCard: false }, ip);
@@ -498,7 +501,7 @@ export async function POST(req: Request) {
       const pm = String(form.get("payment_method_id") ?? "").trim();
       // Best-effort: the card is already confirmed with Stripe, and warp-site's
       // setup_intent.succeeded webhook also persists it — so connect regardless.
-      if (pm) { try { await savePaymentMethod(pending.ai, pm, pending.st, ip); } catch { /* webhook backs this up */ } }
+      if (pm) { try { await savePaymentMethod(pending.ai, pm, pending.st, ip, as); } catch { /* webhook backs this up */ } }
     }
     return issueCode(p, pending.key);
   }
@@ -507,7 +510,7 @@ export async function POST(req: Request) {
   const email = String(form.get("email") ?? "").trim();
   const password = String(form.get("password") ?? "");
   if (!email || !password) return loginPage(p, "Enter your email and password.");
-  const r = await loginAndGetKey(email, password, ip);
+  const r = await loginAndGetKey(email, password, ip, as);
   if (!r.ok) {
     if (isAlertableFailure(r.error)) await notifyConnector({ kind: "sign_in_failed", email, error: r.error, client });
     return loginPage(p, r.error);

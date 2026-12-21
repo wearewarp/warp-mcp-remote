@@ -2,7 +2,7 @@ import { createMcpHandler } from "mcp-handler";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { unseal, originOf, now, type AccessToken } from "@/lib/oauth";
 import { isRevoked, anonRateAllow } from "@/lib/kv";
-import { CONNECTOR_UA } from "@/lib/ua";
+import { connectorUA } from "@/lib/ua";
 // Deep-import tool definitions from the committed dist/ of the pinned package.
 // No vendoring — bump the dependency to pick up new tool versions.
 // @ts-ignore — package ships dist/*.js without type declarations
@@ -36,10 +36,11 @@ const WARP_API_URL = process.env.WARP_API_URL ?? "https://www.wearewarp.com/api/
 // so warp-site's anonymous quote limiter (60/hr PER IP, keyed on the first
 // x-forwarded-for entry) buckets each end user separately instead of all
 // anonymous traffic sharing — and exhausting — this server's single egress IP.
-type ReqCtx = { key?: string; ip?: string };
+type ReqCtx = { key?: string; ip?: string; as?: string };
 const ctxStore = new AsyncLocalStorage<ReqCtx>();
 const getApiKey = (): string | undefined => ctxStore.getStore()?.key;
 const getClientIp = (): string | undefined => ctxStore.getStore()?.ip;
+const getAssistant = (): string | undefined => ctxStore.getStore()?.as;
 
 /** Tools an ANONYMOUS session may call — exactly the surface that is public
  *  and keyless on the REST API (each verified: upstream prices these with the
@@ -93,7 +94,7 @@ const handler = createMcpHandler(
       const ip = getClientIp();
       // Identify connector traffic as warp-mcp-remote/* (overrides the package's
       // default warp-agent-mcp UA, which is set before the extraHeaders spread).
-      const h: Record<string, string> = { "user-agent": CONNECTOR_UA };
+      const h: Record<string, string> = { "user-agent": connectorUA(getAssistant()) };
       if (ip) h["x-forwarded-for"] = ip;
       return h;
     });
@@ -362,6 +363,7 @@ const withAuth = async (req: Request): Promise<Response> => {
   // a raw key (x-warp-key / Smithery config) is passed straight through.
   const at = unseal<AccessToken>(cred);
   let warpKey = cred;
+  let assistant: string | undefined;
   if (at && at.t === "at") {
     const base = originOf(req);
     if (at.exp <= now()) {
@@ -387,8 +389,9 @@ const withAuth = async (req: Request): Promise<Response> => {
       });
     }
     warpKey = at.key;
+    assistant = at.as;
   }
-  return ctxStore.run({ key: warpKey, ip: clientIp }, () => handler(req));
+  return ctxStore.run({ key: warpKey, ip: clientIp, as: assistant }, () => handler(req));
 };
 
 /** End client IP as seen by Vercel (x-forwarded-for is set by the platform;

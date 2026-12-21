@@ -8,7 +8,7 @@
 //   1. startSignup(...)            -> { verification_required, challengeId }  (code emailed)
 //   2. verifySignup(..., otp)      -> { key }                                (account created)
 // A rare account with verification disabled returns the key straight from step 1.
-import { CONNECTOR_UA } from "./ua";
+import { connectorUA } from "./ua";
 
 const WARP_SITE = process.env.WARP_SITE_URL ?? "https://www.wearewarp.com";
 
@@ -51,9 +51,9 @@ function baseBody(f: SignupFields): Record<string, unknown> {
   };
 }
 
-function headers(ip?: string): Record<string, string> {
+function headers(ip?: string, assistant?: string): Record<string, string> {
   return {
-    "user-agent": CONNECTOR_UA, // attribute this signup to the MCP connector door
+    "user-agent": connectorUA(assistant), // attribute this signup to the MCP connector door
     "Content-Type": "application/json",
     // Forward the end-user's IP so warp-site rate-limits per user, not per this
     // service's shared serverless egress IP.
@@ -66,11 +66,11 @@ function keyFrom(data: { production_key?: string; booking_key?: string }): strin
 }
 
 /** Step 1: submit the signup. Usually returns a challengeId (code emailed). */
-export async function startSignup(f: SignupFields, ip?: string): Promise<SignupStart> {
+export async function startSignup(f: SignupFields, ip?: string, assistant?: string): Promise<SignupStart> {
   try {
     const res = await fetch(`${WARP_SITE}/api/v1/agents/signup`, {
       method: "POST",
-      headers: headers(ip),
+      headers: headers(ip, assistant),
       body: JSON.stringify(baseBody(f)),
       signal: AbortSignal.timeout(20000),
     });
@@ -108,11 +108,12 @@ export async function verifySignup(
   challengeId: string,
   otp: string,
   ip?: string,
+  assistant?: string,
 ): Promise<SignupVerify> {
   try {
     const res = await fetch(`${WARP_SITE}/api/v1/agents/signup`, {
       method: "POST",
-      headers: headers(ip),
+      headers: headers(ip, assistant),
       body: JSON.stringify({ ...baseBody(f), challenge_id: challengeId, otp }),
       signal: AbortSignal.timeout(20000),
     });
