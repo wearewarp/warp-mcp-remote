@@ -1,6 +1,6 @@
 {
   "name": "warp-mcp-remote",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "private": true,
   "description": "Remote (Streamable-HTTP) MCP endpoint for the Warp freight API — wraps the live warp-agent-mcp tools with per-request API-key auth.",
   "scripts": {
@@ -15,7 +15,7 @@
     "next": "^14.2.35",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "warp-agent-mcp": "github:warpfreight/warp-agent-mcp#9f01efab2bd2e3cacac777c26e1806248f2cb8bb",
+    "warp-agent-mcp": "github:wearewarp/warp-agent-mcp#66f48b304d74adc61a11eb4f275ddeefd7706f17",
     "zod": "^3.25.76"
   },
   "devDependencies": {
