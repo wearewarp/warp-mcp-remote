@@ -23,7 +23,7 @@ const EXPECTED = {
   analytics: R, price_check: R, locations: R, load_templates: R,
 };
 const WRONG_CLAIMS = [
-  ["batch_book", "one card charge"], ["shipper_profile", "null clears a key"],
+  ["batch_book", "one card charge"], ["batch_book", "Must be from THIS session"], ["shipper_profile", "null clears a key"],
   ["international_customs", "Omit customs and update"], ["ltl_market_options", "30+ carrier"],
   ["compare_modes", "30+ carrier"], ["analytics", "(warp-site /bookings)"],
 ];
