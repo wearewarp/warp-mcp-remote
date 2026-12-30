@@ -180,7 +180,6 @@ const handler = createMcpHandler(
       // package's text for OpenAI only; scripts/test-annotations.mjs fails if the
       // package wording moves and a correction stops applying.
       const OPENAI_TEXT: Record<string, [string, string][]> = {
-        batch_book: [["(sequential, one card charge per row)", "(one after another)"]],
         shipper_profile: [
           ["Read how this account actually ships — top lanes", "Read how this account actually ships, or update its saved preferences. Returns top lanes"],
           ["standard pallet dims, max transit days.", "standard pallet dims, max transit days, notes."],
@@ -199,9 +198,15 @@ const handler = createMcpHandler(
         compare_modes: [["benchmark_market", "30+ carrier", "carrier"]],
       };
       const HOW_CHARGED = "(terms accounts are billed on terms; others pay from the Warp balance, with the saved card covering any shortfall)";
+      const BATCH_BOOK_TEXT =
+        "Book up to 25 already-quoted freight shipments in one call, one after another. " +
+        "Each row needs the quote_id of an earlier freight quote, such as those batch_quote returns (not parcel, international or multi-stop quotes). " +
+        "Give each row its own pickup and delivery, or set shared_pickup and shared_delivery for the rows that have none. " +
+        "Returns each row's result: booked with its tracking number, still processing, or failed with the reason. If the account has no payment method, the remaining rows are skipped. " +
+        `Charges the account for each booked row ${HOW_CHARGED}. ` +
+        "Use it only after the user has confirmed which rows to book and their prices. Requires a signed-in Warp account.";
       const CHARGES: Record<string, string> = {
         book: ` Charges the account ${HOW_CHARGED}. Only call after the user explicitly confirms this option and price.`,
-        batch_book: ` Charges the account for each row like book does ${HOW_CHARGED}. Only call after the user explicitly confirms the rows and prices. Auth required.`,
       };
       for (const [name, tool] of Object.entries(reg)) {
         const a = { ...(tool.annotations ?? {}) };
@@ -219,6 +224,16 @@ const handler = createMcpHandler(
           if (typeof tool.description === "string" && !tool.description.includes(SAVES_NOTE)) tool.description += SAVES_NOTE;
         }
         if (isOpenAI()) {
+          if (name === "batch_book") {
+            tool.description = BATCH_BOOK_TEXT;
+            // The server resolves quote ids itself, so they need not be from this session.
+            const quoteId = tool.inputSchema?.shape?.bookings?.element?.shape?.quote_id;
+            if (quoteId) {
+              const rows = tool.inputSchema.shape.bookings;
+              const row = rows.element.extend({ quote_id: quoteId.describe("Quote ID from an earlier freight quote. Quotes expire, so book soon after quoting.") });
+              tool.inputSchema = tool.inputSchema.extend({ bookings: row.array().min(1).max(25).describe(rows.description) });
+            }
+          }
           for (const [from, to] of OPENAI_TEXT[name] ?? []) {
             if (typeof tool.description === "string") tool.description = tool.description.replace(from, to);
           }
