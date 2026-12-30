@@ -64,9 +64,10 @@ deploy. If sign-in does not surface, fallback guidance (remove + re-add the
 connector) is already in the gate message. The ChatGPT endpoint
 (`/api/chatgpt/mcp`) is deliberately unchanged pending this same check.
 
-**Answered 2026-12-30:** no, Claude shows "No sign-in required" and never offers
-it, and removing and re-adding does not help. A customer could not book because
-of it. Account tools now answer a call without a credential with HTTP 401 and a
+**Answered 2026-12-30:** not always. Customers kept signing in from Claude after
+this shipped, the latest on 2026-12-29. That same day one who added the address
+as an organization connector got "No sign-in required" and no sign-in window,
+also after removing and re-adding it. Why theirs differs is not known. Account tools now answer a call without a credential with HTTP 401 and a
 `WWW-Authenticate` pointer, which is
 [Claude's documented trigger](https://claude.com/docs/connectors/building/lazy-authentication).
 Connecting, listing tools and quoting stay open.

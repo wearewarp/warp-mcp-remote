@@ -335,8 +335,8 @@ const withAuth = async (req: Request): Promise<Response> => {
     }
     // An account tool without a credential must fail as HTTP 401 with a
     // WWW-Authenticate header: that is the only signal that makes Claude open
-    // its sign-in window. A 200 carrying "Sign in to Warp" as text never does,
-    // so users who connected anonymously had no way to sign in.
+    // its sign-in window mid-chat. A 200 carrying "Sign in to Warp" as text does
+    // not, so a customer whose connector showed "No sign-in required" was stuck.
     // https://claude.com/docs/connectors/building/lazy-authentication
     const called = await calledTools(req);
     const gated = called?.find((name) => name !== "login" && !ANON_TOOLS.has(name));
