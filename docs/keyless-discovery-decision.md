@@ -64,6 +64,13 @@ deploy. If sign-in does not surface, fallback guidance (remove + re-add the
 connector) is already in the gate message. The ChatGPT endpoint
 (`/api/chatgpt/mcp`) is deliberately unchanged pending this same check.
 
+**Answered 2026-12-30:** no, Claude shows "No sign-in required" and never offers
+it, and removing and re-adding does not help. A customer could not book because
+of it. Account tools now answer a call without a credential with HTTP 401 and a
+`WWW-Authenticate` pointer, which is
+[Claude's documented trigger](https://claude.com/docs/connectors/building/lazy-authentication).
+Connecting, listing tools and quoting stay open.
+
 ## Verification (all green locally, 2026-07-25)
 
 `node scripts/smoke-keyless.mjs` — anonymous initialize not-401, roster listed,
