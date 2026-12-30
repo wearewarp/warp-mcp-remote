@@ -158,7 +158,7 @@ const handler = createMcpHandler(
     // caller's Warp account / Warp's own rate catalog, so openWorld is false.
     try {
       const reg = (s as {
-        _registeredTools?: Record<string, { annotations?: Record<string, unknown>; description?: string }>;
+        _registeredTools?: Record<string, { annotations?: Record<string, unknown>; description?: string; inputSchema?: any }>;
       })._registeredTools ?? {};
       const ADDITIVE_WRITES = new Set(["save_load_template"]);
       // shipper_profile's set_preferences can overwrite or clear saved
@@ -176,6 +176,7 @@ const handler = createMcpHandler(
         "multistop_quote", "consolidate",
       ]);
       const SAVES_NOTE = " Saves the returned quotes with Warp so they can be booked or looked up later; it does not book anything.";
+      const CHARGE_NOTE = " Charges the account for each row like book does (terms accounts are billed on terms; others pay from the Warp balance, with the saved card covering any shortfall). Only call after the user explicitly confirms the rows and prices. Auth required.";
       for (const [name, tool] of Object.entries(reg)) {
         const a = { ...(tool.annotations ?? {}) };
         if (FORCE_DESTRUCTIVE.has(name)) a.destructiveHint = true;
@@ -190,6 +191,19 @@ const handler = createMcpHandler(
           a.readOnlyHint = false;
           a.destructiveHint = false;
           if (typeof tool.description === "string" && !tool.description.includes(SAVES_NOTE)) tool.description += SAVES_NOTE;
+        }
+        // OpenAI's scan flagged batch_book: "one card charge per row" is wrong for
+        // accounts on terms and for bookings paid from the Warp balance. Same
+        // wording as parcel_book.
+        if (isOpenAI() && name === "batch_book") {
+          if (typeof tool.description === "string") {
+            tool.description = tool.description.replace("(sequential, one card charge per row)", "(one after another)") + CHARGE_NOTE;
+          }
+          const schema = tool.inputSchema;
+          const bookings = schema?.shape?.bookings;
+          if (bookings && typeof schema.extend === "function") {
+            tool.inputSchema = schema.extend({ bookings: bookings.describe("Array of bookings to confirm (1-25). Each is one freight shipment.") });
+          }
         }
         if (typeof a.readOnlyHint !== "boolean") a.readOnlyHint = false;
         if (typeof a.destructiveHint !== "boolean") {
