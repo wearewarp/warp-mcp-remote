@@ -176,7 +176,33 @@ const handler = createMcpHandler(
         "multistop_quote", "consolidate",
       ]);
       const SAVES_NOTE = " Saves the returned quotes with Warp so they can be booked or looked up later; it does not book anything.";
-      const CHARGE_NOTE = " Charges the account for each row like book does (terms accounts are billed on terms; others pay from the Warp balance, with the saved card covering any shortfall). Only call after the user explicitly confirms the rows and prices. Auth required.";
+      // OpenAI rejects descriptions that don't match behaviour. These correct the
+      // package's text for OpenAI only; scripts/test-annotations.mjs fails if the
+      // package wording moves and a correction stops applying.
+      const OPENAI_TEXT: Record<string, [string, string][]> = {
+        batch_book: [["(sequential, one card charge per row)", "(one after another)"]],
+        shipper_profile: [
+          ["Read how this account actually ships — top lanes", "Read how this account actually ships, or update its saved preferences. Returns top lanes"],
+          ["standard pallet dims, max transit days.", "standard pallet dims, max transit days, notes."],
+          // The tool's input schema rejects null, so nothing can be cleared here.
+          ["(merge-partial; allowlisted keys only; null clears a key)", "(only the fields you pass change; saved values can be replaced here, not cleared)"],
+        ],
+        // The hosted tool has no `update` field (removed below).
+        international_customs: [["Read, or add to, the customs data", "Read, add to or correct the customs data"], ["Omit customs and update to read", "Omit customs to read"]],
+        // Live lanes return under 20 carriers, so promise no number.
+        ltl_market_options: [["returns 30+ carrier rates ranked by price", "returns the carrier rates available on the lane, ranked by price"]],
+        compare_modes: [["against the live 30+ carrier market for the lane", "against the live carrier market for the lane"]],
+        analytics: [["your bookings via the agent API (warp-site /bookings)", "your bookings via the agent API, or your Warp shipments list when that has none"]],
+      };
+      const OPENAI_FIELD_TEXT: Record<string, [string, string, string][]> = {
+        batch_book: [["bookings", "one freight shipment, one card charge.", "one freight shipment."]],
+        compare_modes: [["benchmark_market", "30+ carrier", "carrier"]],
+      };
+      const HOW_CHARGED = "(terms accounts are billed on terms; others pay from the Warp balance, with the saved card covering any shortfall)";
+      const CHARGES: Record<string, string> = {
+        book: ` Charges the account ${HOW_CHARGED}. Only call after the user explicitly confirms this option and price.`,
+        batch_book: ` Charges the account for each row like book does ${HOW_CHARGED}. Only call after the user explicitly confirms the rows and prices. Auth required.`,
+      };
       for (const [name, tool] of Object.entries(reg)) {
         const a = { ...(tool.annotations ?? {}) };
         if (FORCE_DESTRUCTIVE.has(name)) a.destructiveHint = true;
@@ -192,17 +218,17 @@ const handler = createMcpHandler(
           a.destructiveHint = false;
           if (typeof tool.description === "string" && !tool.description.includes(SAVES_NOTE)) tool.description += SAVES_NOTE;
         }
-        // OpenAI's scan flagged batch_book: "one card charge per row" is wrong for
-        // accounts on terms and for bookings paid from the Warp balance. Same
-        // wording as parcel_book.
-        if (isOpenAI() && name === "batch_book") {
-          if (typeof tool.description === "string") {
-            tool.description = tool.description.replace("(sequential, one card charge per row)", "(one after another)") + CHARGE_NOTE;
+        if (isOpenAI()) {
+          for (const [from, to] of OPENAI_TEXT[name] ?? []) {
+            if (typeof tool.description === "string") tool.description = tool.description.replace(from, to);
           }
+          if (CHARGES[name] && typeof tool.description === "string") tool.description += CHARGES[name];
           const schema = tool.inputSchema;
-          const bookings = schema?.shape?.bookings;
-          if (bookings && typeof schema.extend === "function") {
-            tool.inputSchema = schema.extend({ bookings: bookings.describe("Array of bookings to confirm (1-25). Each is one freight shipment.") });
+          for (const [field, from, to] of OPENAI_FIELD_TEXT[name] ?? []) {
+            const f = schema?.shape?.[field];
+            if (f?.description && typeof schema.extend === "function") {
+              tool.inputSchema = schema.extend({ [field]: f.describe(f.description.replace(from, to)) });
+            }
           }
         }
         if (typeof a.readOnlyHint !== "boolean") a.readOnlyHint = false;

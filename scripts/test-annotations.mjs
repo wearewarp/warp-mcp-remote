@@ -22,6 +22,11 @@ const EXPECTED = {
   get_invoice: R, get_documents: R, quote_history: R, automation_receipts: R, payment_status: R,
   analytics: R, price_check: R, locations: R, load_templates: R,
 };
+const WRONG_CLAIMS = [
+  ["batch_book", "one card charge"], ["shipper_profile", "null clears a key"],
+  ["international_customs", "Omit customs and update"], ["ltl_market_options", "30+ carrier"],
+  ["compare_modes", "30+ carrier"], ["analytics", "(warp-site /bookings)"],
+];
 const QUOTES = Object.keys(EXPECTED).slice(0, 11);
 
 // OpenAI gets the "saves quotes" labels; every other client keeps read-only quotes.
@@ -44,9 +49,12 @@ async function check(label, ua, openai) {
     else if (got.some((v, i) => v !== want[i])) bad.push(`${t.name}: got ${got}, want ${want}`);
     if (quote && /Saves the returned quotes/.test(t.description) !== openai) bad.push(`${t.name}: wrong description for this client`);
   }
-  // batch_book does not always charge a card (terms, Warp balance), so OpenAI must not be told so.
-  const bb = JSON.stringify(tools.find((t) => t.name === "batch_book") ?? {});
-  if (/one card charge/.test(bb) === openai) bad.push("batch_book: wrong charge wording for this client");
+  // Claims that don't match what the tool does: corrected for OpenAI, untouched elsewhere.
+  for (const [n, claim] of WRONG_CLAIMS) {
+    if (JSON.stringify(tools.find((t) => t.name === n) ?? {}).includes(claim) === openai) bad.push(`${n}: "${claim}" wrong for this client`);
+  }
+  if (tools.some((t) => /30\+|null clears|one card charge/.test(JSON.stringify(t))) && openai) bad.push("a corrected claim is still in some tool");
+  if (/Charges the account/.test(tools.find((t) => t.name === "book")?.description) !== openai) bad.push("book: wrong charge wording for this client");
   for (const n of Object.keys(EXPECTED)) if (!tools.some((t) => t.name === n)) bad.push(`${n}: missing from the server`);
   console.log(bad.length ? `FAIL ${label} (${bad.length})\n` + bad.join("\n") : `OK ${label}: ${tools.length} tools`);
   return bad.length === 0;
