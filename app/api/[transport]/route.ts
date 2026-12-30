@@ -76,21 +76,20 @@ const ANON_TOOLS = new Set([
 const anonDiscoveryEnabled = () =>
   !/^(0|false|off)$/i.test(process.env.ANON_DISCOVERY ?? "");
 
-function authRequiredResult(tool: string) {
-  return {
-    content: [{
-      type: "text" as const,
-      text:
+function authRequiredText(tool: string): string {
+  return (
         `Sign in to Warp to use \`${tool}\`. Quotes are free and need no account — ` +
         `\`compare_modes\`, \`ltl_quote\`, \`ftl_quote\`, \`van_quote\`, \`box_truck_quote\`, ` +
         `\`ltl_market_options\`, \`batch_quote\`, and \`consolidate\` all work right now, unauthenticated.\n\n` +
         `Next: connect your Warp account using your assistant's connector sign-in — open this ` +
         `connector's settings and complete the sign-in prompt (or remove and re-add ` +
         `https://mcp.wearewarp.com/api/mcp). New to Warp? Create an account at ` +
-        `https://www.wearewarp.com/agents/account — then retry \`${tool}\`.`,
-    }],
-    isError: true,
-  };
+        `https://www.wearewarp.com/agents/account — then retry \`${tool}\`.`
+  );
+}
+
+function authRequiredResult(tool: string) {
+  return { content: [{ type: "text" as const, text: authRequiredText(tool) }], isError: true };
 }
 
 const handler = createMcpHandler(
@@ -358,11 +357,28 @@ const withAuth = async (req: Request): Promise<Response> => {
         },
       });
     }
+    // An account tool without a credential must fail as HTTP 401 with a
+    // WWW-Authenticate header: that is the only signal that makes Claude open
+    // its sign-in window mid-chat. A 200 carrying "Sign in to Warp" as text does
+    // not, so a customer whose connector showed "No sign-in required" was stuck.
+    // https://claude.com/docs/connectors/building/lazy-authentication
+    const called = await calledTools(req);
+    const gated = called?.find((name) => name !== "login" && !ANON_TOOLS.has(name));
+    if (gated) {
+      const base = originOf(req);
+      return new Response(JSON.stringify({ error: "unauthorized", error_description: authRequiredText(gated) }), {
+        status: 401,
+        headers: {
+          "Content-Type": "application/json",
+          "WWW-Authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"`,
+        },
+      });
+    }
     // Anonymous ceiling: 60 tool calls/hr per end-client IP (Upstash-backed,
     // cross-instance), mirroring warp-site's own anonymous quote limit so this
     // surface can never out-hammer the public REST API. Counts tools/call only —
     // initialize / tools/list stay free (they're the discovery handshake).
-    if (await isToolCall(req)) {
+    if (called === null || called.length > 0) {
       const rate = await anonRateAllow(clientIp ?? "unknown");
       if (!rate.allowed) {
         return new Response(
@@ -430,17 +446,20 @@ function endClientIp(req: Request): string | undefined {
   return req.headers.get("x-real-ip") ?? undefined;
 }
 
-/** True if this JSON-RPC POST contains a tools/call (single or batch). Peeks a
- *  clone so the real body stream is untouched; any parse failure counts as a
- *  tool call (fail toward counting, never toward a free pass). */
-async function isToolCall(req: Request): Promise<boolean> {
-  if (req.method !== "POST") return false;
+/** Names of the tools this JSON-RPC POST calls (single or batch); empty when it
+ *  calls none. Peeks a clone so the real body stream is untouched. Null when the
+ *  body can't be parsed: the caller counts that as a tool call (fail toward
+ *  counting, never toward a free pass). */
+async function calledTools(req: Request): Promise<string[] | null> {
+  if (req.method !== "POST") return [];
   try {
     const body = await req.clone().json();
     const entries = Array.isArray(body) ? body : [body];
-    return entries.some((e) => e && typeof e === "object" && (e as { method?: string }).method === "tools/call");
+    return entries
+      .filter((e) => e && typeof e === "object" && e.method === "tools/call")
+      .map((e) => String(e.params?.name ?? ""));
   } catch {
-    return true;
+    return null;
   }
 }
 

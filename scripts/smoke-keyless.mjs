@@ -8,7 +8,7 @@
  *   1. initialize succeeds (tool list, not a 401 — the backlog's own check)
  *   2. tools/list returns the full roster
  *   3. an anonymous quote tool returns a REAL price (public keyless surface)
- *   4. an anonymous booking tool is REFUSED with a sign-in pointer,
+ *   4. an anonymous booking tool gets a 401 that starts the client's sign-in,
  *      without touching upstream (and without a booking, ever)
  *   5. `login` (in-chat credentials) is not offered on the hosted remote
  *   6. multistop_quote (keyed upstream) is gated for anonymous sessions
@@ -51,7 +51,7 @@ async function rpc(method, params, { id, session } = {}) {
       } catch { /* keep scanning */ }
     }
   }
-  return { status: res.status, session: res.headers.get("mcp-session-id") ?? session, message };
+  return { status: res.status, wwwAuthenticate: res.headers.get("www-authenticate"), session: res.headers.get("mcp-session-id") ?? session, message };
 }
 
 function toolText(message) {
@@ -80,10 +80,13 @@ check("tools/list returns the roster", tools.length >= 25, `got ${tools.length}`
 
 // 3. anonymous quote returns a real price. Quotes are public + keyless by
 //    design ("hammer them as much as you want" — the backlog's guardrail).
+let pickup = new Date(Date.now() + 7 * 86400e3);
+while ([0, 6].includes(pickup.getUTCDay())) pickup = new Date(+pickup + 86400e3);
+const pickupDate = pickup.toISOString().slice(0, 10);
 const quote = await rpc("tools/call", {
   name: "ltl_quote",
   arguments: {
-    origin_zip: "90021", destination_zip: "60609", pickup_date: "2026-08-11",
+    origin_zip: "90021", destination_zip: "60609", pickup_date: pickupDate,
     pallets: 6, weight_lbs_per_pallet: 800, commodity: "packaged consumer goods",
     length_in: 48, width_in: 40, height_in: 48,
   },
@@ -92,33 +95,35 @@ const quoteText = toolText(quote.message);
 check("anonymous ltl_quote returns a real price", /price_usd|warp_price/.test(quoteText),
   quoteText.slice(0, 120));
 
-// 4. anonymous booking is refused BEFORE upstream, with the sign-in pointer.
+// 4. anonymous booking is refused BEFORE upstream with an HTTP 401 that points
+//    at our sign-in. Claude opens its sign-in window for nothing less: a 200
+//    with "sign in" text leaves the user stuck.
 //    (Never a real booking: no key exists in this process, and the gate returns
 //    before any upstream call.)
+const signInPointer = /^Bearer .*resource_metadata="([^"]+)"/;
 const book = await rpc("tools/call", {
   name: "book",
   arguments: { quote_id: "wq_SMOKE_NOT_REAL" },
 }, { id: 4, session });
-const bookText = toolText(book.message);
-check("anonymous book is gated", book.message?.result?.isError === true, bookText.slice(0, 120));
-check("gate names the fix (sign in)", /Sign in to Warp/i.test(bookText), bookText.slice(0, 120));
+check("anonymous book is a 401", book.status === 401, `HTTP ${book.status}`);
+const metaUrl = book.wwwAuthenticate?.match(signInPointer)?.[1];
+check("the 401 points at the sign-in metadata", !!metaUrl, String(book.wwwAuthenticate));
+check("the 401 body says how to sign in", /Sign in to Warp/i.test(book.message?.error_description ?? ""));
+const root = new URL(BASE).origin;
+for (const url of [metaUrl, `${root}/.well-known/oauth-protected-resource/api/mcp`].filter(Boolean)) {
+  const res = await fetch(url);
+  const meta = res.ok ? await res.json() : {};
+  check(`${new URL(url).pathname} names this endpoint`, meta.resource === BASE, `HTTP ${res.status} ${meta.resource}`);
+}
 
 // 5. the in-chat credential login is not offered on the hosted remote (OAuth only).
 check("login is not in the tool list", !tools.some(t => t.name === "login"),
   tools.some(t => t.name === "login") ? "login is listed" : "absent");
 
-// 6. an account-surface tool (payment_status: no args, auth Yes upstream) is
-//    gated for anonymous sessions. NOTE: schema-INVALID calls to gated tools
-//    (e.g. multistop_quote with bad args) fail SDK input validation before the
-//    gate ever runs — that is by design; the gate covers every call that would
-//    otherwise reach a handler.
-const ps = await rpc("tools/call", {
-  name: "payment_status",
-  arguments: {},
-}, { id: 6, session });
-check("anonymous payment_status is gated",
-  ps.message?.result?.isError === true && /Sign in to Warp/i.test(toolText(ps.message)),
-  toolText(ps.message).slice(0, 120));
+// 6. an account tool (payment_status) is gated the same way.
+const ps = await rpc("tools/call", { name: "payment_status", arguments: {} }, { id: 6, session });
+check("anonymous payment_status is a 401 with the pointer",
+  ps.status === 401 && signInPointer.test(ps.wwwAuthenticate ?? ""), `HTTP ${ps.status}`);
 
 console.log(failures === 0 ? "\n✅ keyless discovery contract holds" : `\n❌ ${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);
