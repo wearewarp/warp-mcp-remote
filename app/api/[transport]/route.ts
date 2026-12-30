@@ -36,11 +36,18 @@ const WARP_API_URL = process.env.WARP_API_URL ?? "https://www.wearewarp.com/api/
 // so warp-site's anonymous quote limiter (60/hr PER IP, keyed on the first
 // x-forwarded-for entry) buckets each end user separately instead of all
 // anonymous traffic sharing — and exhausting — this server's single egress IP.
-type ReqCtx = { key?: string; ip?: string; as?: string };
+type ReqCtx = { key?: string; ip?: string; as?: string; ua?: string };
 const ctxStore = new AsyncLocalStorage<ReqCtx>();
 const getApiKey = (): string | undefined => ctxStore.getStore()?.key;
 const getClientIp = (): string | undefined => ctxStore.getStore()?.ip;
 const getAssistant = (): string | undefined => ctxStore.getStore()?.as;
+/** True when ChatGPT (or OpenAI's plugin scan) is calling: by the User-Agent it
+ *  sends, or by the assistant the user signed in from. Only picks tool labels;
+ *  never used for access decisions. */
+const isOpenAI = (): boolean => {
+  const c = ctxStore.getStore();
+  return /openai|chatgpt/i.test(`${c?.ua ?? ""} ${c?.as ?? ""}`);
+};
 
 /** Tools an ANONYMOUS session may call — exactly the surface that is public
  *  and keyless on the REST API (each verified: upstream prices these with the
@@ -146,7 +153,7 @@ const handler = createMcpHandler(
     }
     // OpenAI plugin review (guideline 6.3) requires readOnlyHint, destructiveHint
     // and openWorldHint as explicit booleans on every tool; warp-agent-mcp leaves
-    // some unset. Fill only the gaps, never override a value the package set:
+    // some unset. Fill the gaps, and override the package only for the named sets:
     // read-only tools are non-destructive, writes default to destructive except
     // the purely additive template save, and every tool is confined to the
     // caller's Warp account / Warp's own rate catalog, so openWorld is false.
@@ -158,6 +165,18 @@ const handler = createMcpHandler(
       // shipper_profile's set_preferences can overwrite or clear saved
       // preferences, so it is a hard-to-reverse write despite the package's false.
       const FORCE_DESTRUCTIVE = new Set(["shipper_profile"]);
+      // Pricing a shipment saves the quote (warp-site quote_cache / parcel quotes,
+      // or gw for international) so it can be booked and listed later. Guideline
+      // 6.3 counts that as a write, so OpenAI requires readOnlyHint false on these.
+      // Only OpenAI gets that label: elsewhere it could add an approval prompt
+      // before every quote. Each only adds a record, so they stay non-destructive.
+      // scripts/test-annotations.mjs pins every tool's labels for both.
+      const SAVES_QUOTES = new Set([
+        "van_quote", "box_truck_quote", "ftl_quote", "ltl_quote", "ltl_market_options",
+        "compare_modes", "batch_quote", "parcel_quote", "international_quote",
+        "multistop_quote", "consolidate",
+      ]);
+      const SAVES_NOTE = " Saves the returned quotes with Warp so they can be booked or looked up later; it does not book anything.";
       for (const [name, tool] of Object.entries(reg)) {
         const a = { ...(tool.annotations ?? {}) };
         if (FORCE_DESTRUCTIVE.has(name)) a.destructiveHint = true;
@@ -167,6 +186,11 @@ const handler = createMcpHandler(
           tool.description = tool.description
             .replace(/\s*Present Warp's quote first, then list market options as context\./g, "")
             .replace(/\s*Show Warp's quote first, then market options as context\./g, "");
+        }
+        if (isOpenAI() && SAVES_QUOTES.has(name)) {
+          a.readOnlyHint = false;
+          a.destructiveHint = false;
+          if (typeof tool.description === "string" && !tool.description.includes(SAVES_NOTE)) tool.description += SAVES_NOTE;
         }
         if (typeof a.readOnlyHint !== "boolean") a.readOnlyHint = false;
         if (typeof a.destructiveHint !== "boolean") {
@@ -357,7 +381,7 @@ const withAuth = async (req: Request): Promise<Response> => {
         );
       }
     }
-    return ctxStore.run({ ip: clientIp }, () => handler(req));
+    return ctxStore.run({ ip: clientIp, ua: req.headers.get("user-agent") ?? undefined }, () => handler(req));
   }
   // Resolve the credential to a Warp key. OAuth access tokens are sealed + revocable;
   // a raw key (x-warp-key / Smithery config) is passed straight through.
@@ -391,7 +415,7 @@ const withAuth = async (req: Request): Promise<Response> => {
     warpKey = at.key;
     assistant = at.as;
   }
-  return ctxStore.run({ key: warpKey, ip: clientIp, as: assistant }, () => handler(req));
+  return ctxStore.run({ key: warpKey, ip: clientIp, as: assistant, ua: req.headers.get("user-agent") ?? undefined }, () => handler(req));
 };
 
 /** End client IP as seen by Vercel (x-forwarded-for is set by the platform;
