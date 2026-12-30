@@ -44,6 +44,9 @@ async function check(label, ua, openai) {
     else if (got.some((v, i) => v !== want[i])) bad.push(`${t.name}: got ${got}, want ${want}`);
     if (quote && /Saves the returned quotes/.test(t.description) !== openai) bad.push(`${t.name}: wrong description for this client`);
   }
+  // batch_book does not always charge a card (terms, Warp balance), so OpenAI must not be told so.
+  const bb = JSON.stringify(tools.find((t) => t.name === "batch_book") ?? {});
+  if (/one card charge/.test(bb) === openai) bad.push("batch_book: wrong charge wording for this client");
   for (const n of Object.keys(EXPECTED)) if (!tools.some((t) => t.name === n)) bad.push(`${n}: missing from the server`);
   console.log(bad.length ? `FAIL ${label} (${bad.length})\n` + bad.join("\n") : `OK ${label}: ${tools.length} tools`);
   return bad.length === 0;
